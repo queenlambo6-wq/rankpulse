@@ -136,8 +136,18 @@ export function RankPulseApp() {
     try {
       const savedG = localStorage.getItem("rankpulse_gemini_key") || "";
       const savedP = localStorage.getItem("rankpulse_psi_key") || "";
+      const savedProjects = localStorage.getItem("rankpulse_projects");
+      const savedTracked = localStorage.getItem("rankpulse_tracked");
       if (savedG) setCustomGeminiKey(savedG);
       if (savedP) setCustomPsiKey(savedP);
+      if (savedProjects) {
+        const parsed = JSON.parse(savedProjects);
+        if (Array.isArray(parsed) && parsed.length > 0) setProjects(parsed);
+      }
+      if (savedTracked) {
+        const parsed = JSON.parse(savedTracked);
+        if (Array.isArray(parsed)) setTrackedKeywords(parsed);
+      }
       checkAiHealth(savedG);
     } catch {
       checkAiHealth("");
@@ -152,6 +162,22 @@ export function RankPulseApp() {
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("rankpulse_projects", JSON.stringify(projects));
+    } catch {
+      // ignore storage quota
+    }
+  }, [projects]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("rankpulse_tracked", JSON.stringify(trackedKeywords));
+    } catch {
+      // ignore storage quota
+    }
+  }, [trackedKeywords]);
 
   const currentProfile: DomainProfile =
     domainProfiles[activeProject] || DEMO_DOMAIN_PROFILES["devpulse.io"];
@@ -505,22 +531,34 @@ ${keywords
             <RankTrackerView
               activeProject={activeProject}
               tracked={trackedKeywords}
-              onAddTracked={(kw) => {
-                setTrackedKeywords((prev) => [
-                  {
-                    id: `tk-${Date.now()}`,
-                    keyword: kw,
-                    domain: activeProject,
-                    position: 8,
-                    previousPosition: 11,
-                    volume: 3400,
-                    kd: 32,
-                    url: "/",
-                    updatedAt: "Just now",
-                  },
-                  ...prev,
-                ]);
-                showToast(`Tracking "${kw}" for ${activeProject}`);
+              onAddTracked={async (kw) => {
+                showToast(`Checking live rank for "${kw}" on ${activeProject}...`);
+                try {
+                  const res = await fetch("/api/rank-tracker", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", ...customApiHeaders },
+                    body: JSON.stringify({ keyword: kw, domain: activeProject }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok) throw new Error(data?.error || "Rank check failed");
+                  setTrackedKeywords((prev) => [
+                    {
+                      id: `tk-${Date.now()}`,
+                      keyword: data.keyword,
+                      domain: activeProject,
+                      position: data.position,
+                      previousPosition: data.previousPosition,
+                      volume: data.volume,
+                      kd: data.kd,
+                      url: data.url,
+                      updatedAt: "Just now",
+                    },
+                    ...prev,
+                  ]);
+                  showToast(`Tracked "${kw}" at #${data.position} (${data.volume.toLocaleString()}/mo)`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Live rank check failed");
+                }
               }}
               onRemoveTracked={(id) => {
                 setTrackedKeywords((prev) => prev.filter((t) => t.id !== id));
@@ -579,6 +617,8 @@ ${keywords
               profile={currentProfile}
               analyzing={domainLoading}
               onAnalyzeLiveDomain={handleAnalyzeLiveDomain}
+              customApiHeaders={customApiHeaders}
+              onToast={showToast}
             />
           ) : null}
 

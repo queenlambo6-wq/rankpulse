@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { metric } from "@vercel/functions";
 import { crawlWebsiteForAudit, normalizeTargetUrl } from "@/lib/crawler";
+import { httpRequest } from "@/lib/httpClient";
 import type { SpeedCheckResult } from "@/types/seo";
 
 export async function POST(req: NextRequest) {
@@ -26,21 +27,18 @@ export async function POST(req: NextRequest) {
     params.append("category", "BEST_PRACTICES");
     if (psiKey) params.set("key", psiKey);
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
-
     try {
-      const psiRes = await fetch(
+      const psiRes = await httpRequest(
         `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${params.toString()}`,
         {
-          signal: controller.signal,
-          cache: "no-store",
+          method: "GET",
+          timeoutMs: 18000,
+          maxBytes: 1_500_000,
         }
       );
-      clearTimeout(timer);
 
       if (psiRes.ok) {
-        const json = await psiRes.json();
+        const json = JSON.parse(psiRes.body);
         const cats = json?.lighthouseResult?.categories || {};
         const audits = json?.lighthouseResult?.audits || {};
 
@@ -76,7 +74,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(result);
       }
     } catch {
-      clearTimeout(timer);
+      // fall through to live HTTP benchmark
     }
 
     // Live HTTP TTFB + HTML weight benchmark fallback if public PSI rate-limits anonymous IP

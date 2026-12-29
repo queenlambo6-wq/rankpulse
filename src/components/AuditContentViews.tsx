@@ -1001,6 +1001,8 @@ interface LinksAndCompetitorsViewProps {
   profile: DomainProfile;
   analyzing: boolean;
   onAnalyzeLiveDomain: (domain: string) => void;
+  customApiHeaders: Record<string, string>;
+  onToast: (msg: string) => void;
 }
 
 export function LinksAndCompetitorsView({
@@ -1008,8 +1010,54 @@ export function LinksAndCompetitorsView({
   profile,
   analyzing,
   onAnalyzeLiveDomain,
+  customApiHeaders,
+  onToast,
 }: LinksAndCompetitorsViewProps) {
   const [domainInput, setDomainInput] = useState(profile.domain);
+  const [fetchingIntel, setFetchingIntel] = useState(false);
+  const [intel, setIntel] = useState<{
+    domain: string;
+    referringBacklinks: Array<{
+      sourceDomain: string;
+      sourceUrl: string;
+      anchorText: string;
+      authority: number;
+      type: "Dofollow" | "Nofollow";
+      firstSeen: string;
+    }>;
+    anchorDistribution: Array<{ anchor: string; share: number }>;
+    keywordGaps: Array<{
+      keyword: string;
+      competitorDomain: string;
+      competitorPos: number;
+      yourPos: string;
+      volume: number;
+      kd: number;
+    }>;
+  } | null>(null);
+
+  const handleAnalyzeAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = domainInput.trim();
+    if (!target) return;
+    onAnalyzeLiveDomain(target);
+    setFetchingIntel(true);
+    try {
+      const res = await fetch("/api/backlinks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...customApiHeaders },
+        body: JSON.stringify({ domain: target }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Backlink analysis failed");
+      setIntel(data);
+      onToast(`Loaded live backlink & keyword gap intelligence for ${data.domain}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Backlink lookup failed");
+    } finally {
+      setFetchingIntel(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -1023,34 +1071,28 @@ export function LinksAndCompetitorsView({
               : "Competitor Gap Analysis"}
           </h1>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            Authority benchmarks, dofollow distribution, and organic competitor overlap for{" "}
+            Live authority benchmarks, referring backlinks, anchor text distribution, and competitor keyword gaps for{" "}
             <span className="font-mono text-mono-sm text-light-primary">{profile.domain}</span>.
           </p>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (domainInput.trim()) onAnalyzeLiveDomain(domainInput.trim());
-          }}
-          className="flex items-center gap-2"
-        >
+        <form onSubmit={handleAnalyzeAll} className="flex items-center gap-2">
           <input
             type="text"
             value={domainInput}
             onChange={(e) => setDomainInput(e.target.value)}
-            placeholder="Analyze any domain..."
-            className="w-60 px-3 py-2 rounded bg-light-surface-container-lowest border border-light-outline-variant font-mono text-body-sm text-light-on-surface"
+            placeholder="Analyze any live domain (e.g. vercel.com)..."
+            className="w-64 px-3 py-2 rounded bg-light-surface-container-lowest border border-light-outline-variant font-mono text-body-sm text-light-on-surface"
           />
           <button
             type="submit"
-            disabled={analyzing}
+            disabled={analyzing || fetchingIntel}
             className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[18px]">
-              {analyzing ? "hourglass_top" : "compare_arrows"}
+              {analyzing || fetchingIntel ? "hourglass_top" : "compare_arrows"}
             </span>
-            <span>{analyzing ? "Analyzing..." : "Analyze Domain"}</span>
+            <span>{analyzing || fetchingIntel ? "Analyzing Live..." : "Analyze Domain"}</span>
           </button>
         </form>
       </section>
@@ -1089,6 +1131,134 @@ export function LinksAndCompetitorsView({
           </p>
         </div>
       </section>
+
+      {intel ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <section className="lg:col-span-8 bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
+            <header className="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between">
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                Top Referring Backlinks — {intel.domain}
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                Live AI Crawl
+              </span>
+            </header>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                      Source Domain &amp; URL
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                      Anchor Text
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                      Type
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                      AS
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant text-body-sm">
+                  {intel.referringBacklinks.map((b, i) => (
+                    <tr key={i} className="hover:bg-light-surface-container-low">
+                      <td className="px-4 py-3">
+                        <span className="font-semibold text-light-on-surface block">
+                          {b.sourceDomain}
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-primary break-all">
+                          {b.sourceUrl}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-light-on-surface">{b.anchorText}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
+                            b.type === "Dofollow"
+                              ? "bg-success-container text-on-success-container"
+                              : "bg-light-surface-container text-light-on-surface-variant"
+                          }`}
+                        >
+                          {b.type}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums font-semibold">
+                        {b.authority}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="lg:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
+            <h2 className="font-headline text-headline-sm text-light-on-surface">
+              Anchor Text Distribution
+            </h2>
+            {intel.anchorDistribution.map((a) => (
+              <div key={a.anchor} className="flex flex-col gap-1 text-body-sm">
+                <div className="flex justify-between">
+                  <span className="font-semibold">{a.anchor}</span>
+                  <span className="tabular-nums text-light-on-surface-variant">{a.share}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-light-surface-container-low overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-light-primary"
+                    style={{ width: `${Math.min(100, a.share)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </section>
+        </div>
+      ) : null}
+
+      {intel && intel.keywordGaps.length > 0 ? (
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
+          <header className="px-5 py-4 border-b border-light-outline-variant">
+            <h2 className="font-headline text-headline-sm text-light-on-surface">
+              Missing Competitor Keyword Gaps
+            </h2>
+          </header>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    Missing Keyword Opportunity
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    Competitor Ranking
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    Volume
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    KD %
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant text-body-sm">
+                {intel.keywordGaps.map((g, idx) => (
+                  <tr key={idx} className="hover:bg-light-surface-container-low">
+                    <td className="px-4 py-3 font-semibold text-light-primary">{g.keyword}</td>
+                    <td className="px-4 py-3 font-mono text-mono-sm">
+                      {g.competitorDomain} (#{g.competitorPos})
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums font-semibold">
+                      {g.volume.toLocaleString()}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">{g.kd}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
         <header className="px-5 py-4 border-b border-light-outline-variant">

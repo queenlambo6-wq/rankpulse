@@ -72,8 +72,76 @@ export function DevToolsView({
   );
   const [metaCanonical, setMetaCanonical] = useState(`https://${activeDomain}/`);
 
-  // URL / Broken link target
+  // URL / Broken link target + live scan state
   const [inspectUrl, setInspectUrl] = useState(audit.targetUrl || `https://${activeDomain}`);
+  const [robotsDomain, setRobotsDomain] = useState(`https://${activeDomain}`);
+  const [fetchingRobots, setFetchingRobots] = useState(false);
+  const [scanningLinks, setScanningLinks] = useState(false);
+  const [linkReport, setLinkReport] = useState<{
+    finalUrl: string;
+    statusCode: number;
+    responseTimeMs: number;
+    redirectHops: number;
+    headers: Record<string, string>;
+    urlScore: number;
+    urlChecks: Array<{ label: string; passed: boolean }>;
+    totalDiscovered: number;
+    checkedCount: number;
+    brokenCount: number;
+    links: Array<{ url: string; type: string; status: number; latencyMs: number; broken: boolean }>;
+  } | null>(null);
+
+  const handleFetchLiveRobotsAndSitemap = async (domainUrl: string, targetMode: "robots" | "sitemap") => {
+    setFetchingRobots(true);
+    try {
+      const res = await fetch("/api/robots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: domainUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Fetch failed");
+      if (targetMode === "robots") {
+        if (data.robotsFound) {
+          setRobotsTxt(data.robotsTxt);
+          onToast(`Loaded live robots.txt from ${data.origin}`);
+        } else {
+          onToast(`No robots.txt found at ${data.origin}/robots.txt (HTTP ${data.robotsStatus})`);
+        }
+      } else {
+        if (data.sitemapFound && data.sitemapUrls.length > 0) {
+          setSitemapPaths(data.sitemapUrls.join("\n"));
+          onToast(`Imported ${data.sitemapUrls.length} live URLs from ${data.origin}/sitemap.xml`);
+        } else {
+          onToast(`No sitemap.xml found at ${data.origin}; running live page crawl instead...`);
+          onRunAuditUrl(domainUrl);
+        }
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Failed to fetch live domain files");
+    } finally {
+      setFetchingRobots(false);
+    }
+  };
+
+  const handleScanLinksLive = async (urlStr: string) => {
+    setScanningLinks(true);
+    try {
+      const res = await fetch("/api/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: urlStr }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Live link scan failed");
+      setLinkReport(data);
+      onToast(`Scanned ${data.checkedCount} live links (${data.brokenCount} broken)`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Link scan failed");
+    } finally {
+      setScanningLinks(false);
+    }
+  };
 
   const generatedSitemapXml = useMemo(() => {
     const cleanBase = sitemapBase.replace(/\/+$/, "");
@@ -231,14 +299,12 @@ export function DevToolsView({
           </div>
           <button
             type="button"
-            disabled={auditing}
-            onClick={async () => {
-              onRunAuditUrl(sitemapBase);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-secondary-container text-light-on-secondary-container font-label text-label-lg cursor-pointer"
+            disabled={auditing || fetchingRobots}
+            onClick={() => handleFetchLiveRobotsAndSitemap(sitemapBase, "sitemap")}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-secondary-container text-light-on-secondary-container font-label text-label-lg cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[18px]">travel_explore</span>
-            <span>{auditing ? "Crawling..." : "Crawl Live URLs"}</span>
+            <span>{auditing || fetchingRobots ? "Fetching..." : "Import Live Sitemap / Crawl"}</span>
           </button>
         </section>
 
@@ -330,13 +396,37 @@ export function DevToolsView({
   if (tool === "robots-tester") {
     return (
       <div className="flex flex-col gap-6">
-        <section>
-          <h1 className="font-headline text-headline-lg text-light-on-surface">
-            Robots.txt Syntax &amp; Crawl Tester
-          </h1>
-          <p className="font-body text-body-md text-light-on-surface-variant">
-            Validate Googlebot, Bingbot, and AI crawler directives against any URL path.
-          </p>
+        <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h1 className="font-headline text-headline-lg text-light-on-surface">
+              Robots.txt Syntax &amp; Crawl Tester
+            </h1>
+            <p className="font-body text-body-md text-light-on-surface-variant">
+              Fetch any live domain&apos;s robots.txt and validate Googlebot, Bingbot, and AI crawler directives.
+            </p>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (robotsDomain.trim()) handleFetchLiveRobotsAndSitemap(robotsDomain.trim(), "robots");
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={robotsDomain}
+              onChange={(e) => setRobotsDomain(e.target.value)}
+              placeholder="https://vercel.com"
+              className="w-56 px-3 py-2 rounded bg-light-surface-container-lowest border border-light-outline-variant font-mono text-body-sm"
+            />
+            <button
+              type="submit"
+              disabled={fetchingRobots}
+              className="px-3.5 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-sm cursor-pointer disabled:opacity-60"
+            >
+              {fetchingRobots ? "Fetching..." : "Fetch Live robots.txt"}
+            </button>
+          </form>
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -571,7 +661,7 @@ export function DevToolsView({
     );
   }
 
-  // Broken Link Checker & URL Analyzer (powered by live /api/audit snapshot)
+  // Broken Link Checker & URL Analyzer (powered by dedicated live /api/links endpoint)
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -580,14 +670,14 @@ export function DevToolsView({
             {tool === "broken-links" ? "Live Broken Link Checker" : "Live URL & Header Analyzer"}
           </h1>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            Crawl any live webpage to inspect HTTP status codes, redirect chains, internal/external links, and dead 4xx/5xx targets.
+            Inspect real HTTP response headers, redirect chains, URL SEO structure, and live 2xx/4xx/5xx link status codes.
           </p>
         </div>
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (inspectUrl.trim()) onRunAuditUrl(inspectUrl.trim());
+            if (inspectUrl.trim()) handleScanLinksLive(inspectUrl.trim());
           }}
           className="flex items-center gap-2"
         >
@@ -600,78 +690,142 @@ export function DevToolsView({
           />
           <button
             type="submit"
-            disabled={auditing}
+            disabled={scanningLinks}
             className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[18px]">
-              {auditing ? "hourglass_top" : "travel_explore"}
+              {scanningLinks ? "hourglass_top" : "travel_explore"}
             </span>
-            <span>{auditing ? "Scanning..." : "Scan Live URL"}</span>
+            <span>{scanningLinks ? "Scanning Live..." : "Scan Live URL"}</span>
           </button>
         </form>
       </section>
 
-      {audit.snapshot ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
-            <h2 className="font-headline text-headline-sm">HTTP &amp; On-Page Signals</h2>
-            <dl className="divide-y divide-light-outline-variant text-body-sm">
-              <div className="py-2 flex justify-between gap-4">
-                <dt className="text-light-on-surface-variant">Final Resolved URL</dt>
-                <dd className="font-mono text-mono-sm text-light-primary break-all">
-                  {audit.snapshot.finalUrl}
-                </dd>
+      {linkReport ? (
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-headline text-headline-sm">Live HTTP Headers &amp; Status</h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                  URL Score {linkReport.urlScore}%
+                </span>
               </div>
-              <div className="py-2 flex justify-between gap-4">
-                <dt className="text-light-on-surface-variant">HTTP Status &amp; TTFB</dt>
-                <dd className="font-mono text-mono-sm font-semibold text-success">
-                  {audit.snapshot.statusCode} ({audit.snapshot.responseTimeMs} ms)
-                </dd>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <dt className="text-light-on-surface-variant">Redirect Hops</dt>
-                <dd className="font-mono text-mono-sm">{audit.snapshot.redirectHops}</dd>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <dt className="text-light-on-surface-variant">Broken Links Detected</dt>
-                <dd className="font-mono text-mono-sm font-semibold">
-                  {audit.snapshot.brokenLinks.length}
-                </dd>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <dt className="text-light-on-surface-variant">Page Title</dt>
-                <dd className="text-right font-semibold">{audit.snapshot.title || "(missing)"}</dd>
-              </div>
-            </dl>
+              <dl className="divide-y divide-light-outline-variant text-body-sm">
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-light-on-surface-variant">Final URL</dt>
+                  <dd className="font-mono text-mono-sm text-light-primary break-all">
+                    {linkReport.finalUrl}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-light-on-surface-variant">HTTP Status &amp; TTFB</dt>
+                  <dd className="font-mono text-mono-sm font-semibold text-success">
+                    {linkReport.statusCode} ({linkReport.responseTimeMs} ms • {linkReport.redirectHops} hops)
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-light-on-surface-variant">Cache-Control</dt>
+                  <dd className="font-mono text-mono-sm text-right">{linkReport.headers.cacheControl}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-light-on-surface-variant">X-Robots-Tag / HSTS</dt>
+                  <dd className="font-mono text-mono-sm">
+                    {linkReport.headers.xRobotsTag} • HSTS: {linkReport.headers.hsts}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-4">
+                  <dt className="text-light-on-surface-variant">Server / Encoding</dt>
+                  <dd className="font-mono text-mono-sm">
+                    {linkReport.headers.server} ({linkReport.headers.contentEncoding})
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
+              <h2 className="font-headline text-headline-sm">URL SEO Structure Checks</h2>
+              <ul className="flex flex-col gap-2 text-body-sm">
+                {linkReport.urlChecks.map((chk) => (
+                  <li key={chk.label} className="flex items-center gap-2">
+                    <span
+                      className={`material-symbols-outlined text-[18px] ${
+                        chk.passed ? "text-success" : "text-light-error"
+                      }`}
+                    >
+                      {chk.passed ? "check_circle" : "cancel"}
+                    </span>
+                    <span>{chk.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
 
-          <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
-            <h2 className="font-headline text-headline-sm">
-              Discovered Links ({audit.snapshot.internalLinks.length} internal •{" "}
-              {audit.snapshot.externalLinks.length} external)
-            </h2>
-            {audit.snapshot.brokenLinks.length > 0 ? (
-              <div className="p-3 rounded bg-light-error-container text-light-on-error-container text-body-sm">
-                <strong>Dead Links Found:</strong>{" "}
-                {audit.snapshot.brokenLinks.map((b) => `${b.url} (${b.status})`).join(", ")}
-              </div>
-            ) : (
-              <div className="p-3 rounded bg-success-container text-on-success-container text-body-sm">
-                0 broken links found in spot-checked internal anchors.
-              </div>
-            )}
-            <ul className="bg-light-surface-container-low border border-light-outline-variant rounded p-3 font-mono text-mono-sm text-light-primary max-h-60 overflow-y-auto flex flex-col gap-1.5">
-              {audit.snapshot.internalLinks.slice(0, 25).map((lnk) => (
-                <li key={lnk} className="break-all">
-                  {lnk}
-                </li>
-              ))}
-            </ul>
-          </div>
+          <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
+            <header className="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between">
+              <h2 className="font-headline text-headline-sm">
+                Checked Links ({linkReport.checkedCount} of {linkReport.totalDiscovered} discovered)
+              </h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-label text-label-sm ${
+                  linkReport.brokenCount > 0
+                    ? "bg-light-error-container text-light-on-error-container"
+                    : "bg-success-container text-on-success-container"
+                }`}
+              >
+                {linkReport.brokenCount} Broken
+              </span>
+            </header>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                      Link URL
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                      Scope
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                      HTTP Status
+                    </th>
+                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                      Latency
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant text-body-sm">
+                  {linkReport.links.map((l) => (
+                    <tr key={l.url} className="hover:bg-light-surface-container-low">
+                      <td className="px-4 py-2.5 font-mono text-mono-sm text-light-primary break-all">
+                        {l.url}
+                      </td>
+                      <td className="px-4 py-2.5 capitalize">{l.type}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
+                            l.broken
+                              ? "bg-light-error-container text-light-on-error-container"
+                              : "bg-success-container text-on-success-container"
+                          }`}
+                        >
+                          {l.status || "ERR"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums text-light-on-surface-variant">
+                        {l.latencyMs} ms
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       ) : (
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-8 text-center text-body-sm text-light-on-surface-variant">
-          Click &ldquo;Scan Live URL&rdquo; above to run a real-time HTTP link &amp; header check.
+          Click &ldquo;Scan Live URL&rdquo; above to run a real-time HTTP link status &amp; response header check.
         </div>
       )}
     </div>

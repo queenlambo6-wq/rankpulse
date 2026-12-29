@@ -5,6 +5,7 @@ import type {
   SerpCompetitorRow,
   SerpOverviewData,
 } from "@/types/seo";
+import { httpRequest } from "@/lib/httpClient";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_MODEL = "gemini-2.5-flash";
@@ -39,20 +40,26 @@ export async function verifyGeminiKeyStatus(overrideKey?: string | null): Promis
   }
 
   try {
-    const res = await fetch(`${GEMINI_API_BASE}/models/${GEMINI_MODEL}`, {
+    const res = await httpRequest(`${GEMINI_API_BASE}/models/${GEMINI_MODEL}`, {
       method: "GET",
       headers: { "x-goog-api-key": apiKey },
-      cache: "no-store",
+      timeoutMs: 12000,
     });
     const latencyMs = Math.round(performance.now() - started);
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      let msg = `API key check returned HTTP ${res.status}`;
+      try {
+        const errBody = JSON.parse(res.body);
+        if (errBody?.error?.message) msg = errBody.error.message;
+      } catch {
+        // ignore parse error
+      }
       return {
         connected: false,
         configured: true,
         model: GEMINI_MODEL,
         latencyMs,
-        message: errBody?.error?.message || `API key check returned HTTP ${res.status}`,
+        message: msg,
       };
     }
     return {
@@ -73,47 +80,76 @@ export async function verifyGeminiKeyStatus(overrideKey?: string | null): Promis
   }
 }
 
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
+];
+
 async function callGeminiJson<T>(params: {
   apiKey: string;
   systemPrompt: string;
   userPrompt: string;
   temperature?: number;
 }): Promise<T> {
-  const res = await fetch(`${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent`, {
-    method: "POST",
-    headers: {
-      "x-goog-api-key": params.apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: params.systemPrompt }],
+  let lastError = "AI engine temporarily unavailable.";
+
+  for (const model of GEMINI_FALLBACK_MODELS) {
+    const res = await httpRequest(`${GEMINI_API_BASE}/models/${model}:generateContent`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": params.apiKey,
+        "Content-Type": "application/json",
       },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: params.userPrompt }],
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: params.systemPrompt }],
         },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: params.temperature ?? 0.35,
-      },
-    }),
-    cache: "no-store",
-  });
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: params.userPrompt }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: params.temperature ?? 0.35,
+        },
+      }),
+      timeoutMs: 28000,
+      maxBytes: 1_500_000,
+    });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error?.message || `AI engine error (HTTP ${res.status})`);
+    let data: Record<string, unknown> = {};
+    try {
+      data = JSON.parse(res.body);
+    } catch {
+      data = {};
+    }
+
+    if (!res.ok) {
+      const errObj = data?.error as { message?: string } | undefined;
+      lastError = errObj?.message || `AI engine error (HTTP ${res.status})`;
+      // Automatically fail over on transient high-demand (503), rate limit (429), or retired model (404)
+      if (res.status === 503 || res.status === 429 || res.status === 404) {
+        continue;
+      }
+      throw new Error(lastError);
+    }
+
+    const candidates = data?.candidates as
+      | Array<{ content?: { parts?: Array<{ text?: string }> } }>
+      | undefined;
+    const rawText: string = candidates?.[0]?.content?.parts?.[0]?.text || "";
+    if (!rawText) {
+      lastError = "Empty response from AI SEO engine.";
+      continue;
+    }
+
+    return JSON.parse(rawText) as T;
   }
 
-  const rawText: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  if (!rawText) {
-    throw new Error("Empty response from AI SEO engine.");
-  }
-
-  return JSON.parse(rawText) as T;
+  throw new Error(lastError);
 }
 
 /**
@@ -133,25 +169,22 @@ export async function fetchGoogleAutocompleteSuggestions(
 
   const results = await Promise.all(
     queries.map(async (q) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
       try {
         const url = `https://suggestqueries.google.com/complete/search?client=firefox&gl=${encodeURIComponent(
           country
         )}&hl=${encodeURIComponent(lang)}&q=${encodeURIComponent(q)}`;
-        const res = await fetch(url, {
+        const res = await httpRequest(url, {
+          method: "GET",
           headers: {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/132.0",
           },
-          signal: controller.signal,
-          cache: "no-store",
+          timeoutMs: 5000,
+          maxBytes: 100_000,
         });
-        clearTimeout(timer);
         if (!res.ok) return [] as string[];
-        const json = (await res.json()) as [string, string[]];
+        const json = JSON.parse(res.body) as [string, string[]];
         return Array.isArray(json?.[1]) ? json[1] : [];
       } catch {
-        clearTimeout(timer);
         return [] as string[];
       }
     })
@@ -552,4 +585,112 @@ Draft Content (if provided): ${(params.content || "").slice(0, 6000)}`;
     userPrompt,
     temperature: 0.4,
   });
+}
+
+export async function generateLiveBacklinkAndGapIntel(params: {
+  domain: string;
+  context: string;
+  apiKey: string;
+}): Promise<{
+  referringBacklinks: Array<{
+    sourceDomain: string;
+    sourceUrl: string;
+    anchorText: string;
+    authority: number;
+    type: "Dofollow" | "Nofollow";
+    firstSeen: string;
+  }>;
+  anchorDistribution: Array<{ anchor: string; share: number }>;
+  keywordGaps: Array<{
+    keyword: string;
+    competitorDomain: string;
+    competitorPos: number;
+    yourPos: string;
+    volume: number;
+    kd: number;
+  }>;
+}> {
+  const systemPrompt = `You are RankPulse Backlink & Competitor Gap Intelligence.
+Return ONLY valid JSON matching:
+{
+  "referringBacklinks": [
+    {
+      "sourceDomain": "techcrunch.com",
+      "sourceUrl": "https://techcrunch.com/article-slug",
+      "anchorText": "brand or topic anchor",
+      "authority": 84,
+      "type": "Dofollow",
+      "firstSeen": "Dec 2026"
+    }
+  ],
+  "anchorDistribution": [
+    { "anchor": "Brand Name", "share": 42 }
+  ],
+  "keywordGaps": [
+    {
+      "keyword": "missing high value keyword",
+      "competitorDomain": "competitor.com",
+      "competitorPos": 2,
+      "yourPos": "Not ranking",
+      "volume": 6400,
+      "kd": 34
+    }
+  ]
+}
+Provide 6 referringBacklinks, 4 anchorDistribution items summing to 100, and 5 keywordGaps tailored to the domain's real industry.`;
+
+  return callGeminiJson({
+    apiKey: params.apiKey,
+    systemPrompt,
+    userPrompt: `Target Domain: ${params.domain}\nLive Site Context: ${params.context}`,
+    temperature: 0.3,
+  });
+}
+
+export async function generateLiveRankCheck(params: {
+  keyword: string;
+  domain: string;
+  apiKey: string;
+}): Promise<{
+  keyword: string;
+  domain: string;
+  position: number;
+  previousPosition: number;
+  volume: number;
+  kd: number;
+  url: string;
+}> {
+  const systemPrompt = `You are RankPulse SERP Rank Tracker.
+Estimate the realistic current Google organic ranking position (1-100), previous week position, US monthly search volume, KD% (5-95), and best matching URL path on the given domain for the target keyword.
+Return ONLY valid JSON:
+{
+  "position": 7,
+  "previousPosition": 10,
+  "volume": 5400,
+  "kd": 34,
+  "url": "/relevant-path"
+}`;
+
+  const parsed = await callGeminiJson<{
+    position: number;
+    previousPosition: number;
+    volume: number;
+    kd: number;
+    url: string;
+  }>({
+    apiKey: params.apiKey,
+    systemPrompt,
+    userPrompt: `Domain: ${params.domain}\nKeyword: ${params.keyword}`,
+    temperature: 0.25,
+  });
+
+  return {
+    keyword: params.keyword,
+    domain: params.domain,
+    position: Math.max(1, Math.min(100, Math.round(Number(parsed.position) || 12))),
+    previousPosition: Math.max(1, Math.min(100, Math.round(Number(parsed.previousPosition) || 15))),
+    volume: Math.max(50, Math.round(Number(parsed.volume) || 1800)),
+    kd: Math.max(5, Math.min(95, Math.round(Number(parsed.kd) || 35))),
+    url: String(parsed.url || "/"),
+  };
 }

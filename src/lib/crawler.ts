@@ -1,4 +1,5 @@
 import type { AuditIssue, PageCrawlSnapshot, SiteAuditResult } from "@/types/seo";
+import { httpRequest } from "@/lib/httpClient";
 
 const USER_AGENT =
   "Mozilla/5.0 (compatible; RankPulseAuditBot/1.0; +https://rankpulse.vercel.app)";
@@ -54,102 +55,68 @@ function extractAttr(tag: string, attrName: string): string {
 
 async function fetchWithRedirects(
   startUrl: string,
-  timeoutMs = 10000
+  timeoutMs = 12000
 ): Promise<{
-  response: Response;
+  status: number;
+  body: string;
   finalUrl: string;
   hops: number;
   elapsedMs: number;
 }> {
-  const started = performance.now();
-  let currentUrl = startUrl;
-  let hops = 0;
-
-  for (let i = 0; i < 6; i++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(currentUrl, {
-        method: "GET",
-        redirect: "manual",
-        headers: {
-          "User-Agent": USER_AGENT,
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      clearTimeout(timer);
-
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get("location");
-        if (location) {
-          const nextUrl = new URL(location, currentUrl);
-          normalizeTargetUrl(nextUrl.toString());
-          currentUrl = nextUrl.toString();
-          hops++;
-          continue;
-        }
-      }
-
-      return {
-        response: res,
-        finalUrl: currentUrl,
-        hops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    } catch (err) {
-      clearTimeout(timer);
-      throw err;
-    }
-  }
-
-  throw new Error("Too many redirects (exceeded 5 hops).");
+  const res = await httpRequest(startUrl, {
+    method: "GET",
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+    timeoutMs,
+    followRedirects: true,
+    maxRedirects: 5,
+    maxBytes: 600_000,
+  });
+  normalizeTargetUrl(res.finalUrl);
+  return {
+    status: res.status,
+    body: res.body,
+    finalUrl: res.finalUrl,
+    hops: res.redirectHops,
+    elapsedMs: res.elapsedMs,
+  };
 }
 
-async function checkAuxiliaryText(url: string, timeoutMs = 4500): Promise<{ ok: boolean; text: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+async function checkAuxiliaryText(url: string, timeoutMs = 6000): Promise<{ ok: boolean; text: string }> {
   try {
-    const res = await fetch(url, {
+    const res = await httpRequest(url, {
+      method: "GET",
       headers: { "User-Agent": USER_AGENT },
-      signal: controller.signal,
-      cache: "no-store",
+      timeoutMs,
+      maxBytes: 60_000,
     });
-    clearTimeout(timer);
     if (!res.ok) return { ok: false, text: "" };
-    const text = await res.text();
-    return { ok: true, text: text.slice(0, 50000) };
+    return { ok: true, text: res.body.slice(0, 50000) };
   } catch {
-    clearTimeout(timer);
     return { ok: false, text: "" };
   }
 }
 
-async function checkLinkStatus(url: string, timeoutMs = 4000): Promise<{ url: string; status: number }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+async function checkLinkStatus(url: string, timeoutMs = 5000): Promise<{ url: string; status: number }> {
   try {
-    let res = await fetch(url, {
+    let res = await httpRequest(url, {
       method: "HEAD",
       headers: { "User-Agent": USER_AGENT },
-      redirect: "follow",
-      signal: controller.signal,
-      cache: "no-store",
+      timeoutMs,
+      maxBytes: 4096,
     });
     if (res.status === 405 || res.status === 403) {
-      res = await fetch(url, {
+      res = await httpRequest(url, {
         method: "GET",
         headers: { "User-Agent": USER_AGENT },
-        redirect: "follow",
-        signal: controller.signal,
-        cache: "no-store",
+        timeoutMs,
+        maxBytes: 8192,
       });
     }
-    clearTimeout(timer);
     return { url, status: res.status };
   } catch {
-    clearTimeout(timer);
     return { url, status: 0 };
   }
 }
@@ -165,7 +132,7 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
     checkAuxiliaryText(`${origin}/sitemap.xml`),
   ]);
 
-  const html = (await mainFetch.response.text()).slice(0, 600_000);
+  const html = mainFetch.body.slice(0, 600_000);
   const finalParsed = new URL(mainFetch.finalUrl);
 
   // Parse HTML signals
@@ -295,7 +262,7 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
   const snapshot: PageCrawlSnapshot = {
     url: parsedTarget.toString(),
     finalUrl: mainFetch.finalUrl,
-    statusCode: mainFetch.response.status,
+    statusCode: mainFetch.status,
     responseTimeMs: mainFetch.elapsedMs,
     redirectHops: mainFetch.hops,
     isHttps: finalParsed.protocol === "https:",
