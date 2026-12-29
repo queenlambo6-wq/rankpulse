@@ -18,6 +18,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   criticalIssueCount: number;
+  isAdmin?: boolean;
 }
 
 export function Sidebar({
@@ -28,6 +29,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   criticalIssueCount,
+  isAdmin = false,
 }: SidebarProps) {
   const groups: Array<{ title: string; items: NavItem[] }> = [
     {
@@ -88,6 +90,10 @@ export function Sidebar({
       items: [
         { id: "seo-reports", label: "SEO Reports", icon: "summarize" },
         { id: "projects", label: "Projects", icon: "folder" },
+        { id: "billing", label: "Plans & Billing", icon: "payments" },
+        ...(isAdmin
+          ? [{ id: "admin-panel" as NavSectionId, label: "Admin Panel", icon: "admin_panel_settings" }]
+          : []),
         { id: "settings", label: "Settings", icon: "settings" },
       ],
     },

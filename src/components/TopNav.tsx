@@ -1,7 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
+import { UserButton } from "@clerk/nextjs";
 import type { NavSectionId } from "@/types/seo";
+
+interface TopNavUser {
+  id: string;
+  fullName: string;
+  email: string;
+  role: "admin" | "user";
+  plan: "free" | "pro" | "enterprise";
+}
 
 interface TopNavProps {
   projects: string[];
@@ -15,6 +25,7 @@ interface TopNavProps {
   aiConnected: boolean | null;
   notifications: Array<{ title: string; subtitle: string }>;
   onNavigate: (section: NavSectionId) => void;
+  currentUser: TopNavUser | null;
 }
 
 export function TopNav({
@@ -29,6 +40,7 @@ export function TopNav({
   aiConnected,
   notifications,
   onNavigate,
+  currentUser,
 }: TopNavProps) {
   const [searchInput, setSearchInput] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
@@ -192,24 +204,45 @@ export function TopNav({
           ) : null}
         </div>
 
-        {/* User Profile */}
-        <button
-          type="button"
-          onClick={() => onNavigate("settings")}
-          className="flex items-center gap-2.5 pl-2 border-l border-light-outline-variant text-left cursor-pointer"
-        >
-          <div className="w-8 h-8 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center font-label text-label-sm shrink-0">
-            RP
+        {/* User Profile / Auth Controls */}
+        {currentUser ? (
+          <div className="flex items-center gap-2.5 pl-2 border-l border-light-outline-variant">
+            {currentUser.role === "admin" ? (
+              <button
+                type="button"
+                onClick={() => onNavigate("admin-panel")}
+                className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm hover:bg-light-surface-variant cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[15px]">admin_panel_settings</span>
+                <span>Admin</span>
+              </button>
+            ) : null}
+            <UserButton />
+            <div className="hidden xl:flex flex-col text-left">
+              <span className="font-label text-label-lg text-light-on-surface leading-tight max-w-[140px] truncate">
+                {currentUser.fullName}
+              </span>
+              <span className="font-label text-label-sm text-light-on-surface-variant leading-tight capitalize">
+                {currentUser.role === "admin" ? "Owner • Admin" : `${currentUser.plan} Plan`}
+              </span>
+            </div>
           </div>
-          <div className="hidden xl:flex flex-col">
-            <span className="font-label text-label-lg text-light-on-surface leading-tight">
-              SEO Workspace
-            </span>
-            <span className="font-label text-label-sm text-light-on-surface-variant leading-tight">
-              {aiConnected ? "AI Key Active" : "Enterprise Free"}
-            </span>
+        ) : (
+          <div className="flex items-center gap-2 pl-2 border-l border-light-outline-variant">
+            <Link
+              href="/sign-in"
+              className="px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low font-label text-label-sm text-light-on-surface"
+            >
+              Sign In
+            </Link>
+            <Link
+              href="/sign-up"
+              className="px-3 py-1.5 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm"
+            >
+              Sign Up Free
+            </Link>
           </div>
-        </button>
+        )}
       </div>
     </header>
   );

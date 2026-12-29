@@ -16,6 +16,7 @@ import {
   WritingAndContentView,
 } from "@/components/AuditContentViews";
 import { DevToolsView, WorkspaceViews } from "@/components/DevToolsWorkspaceViews";
+import { AdminPanelView, BillingPlansView } from "@/components/AdminAndBillingViews";
 import {
   DEMO_AUDIT_RESULT,
   DEMO_DOMAIN_PROFILES,
@@ -70,6 +71,14 @@ export function RankPulseApp() {
     model: string;
     latencyMs: number;
     message: string;
+  } | null>(null);
+
+  const [currentUser, setCurrentUser] = useState<{
+    id: string;
+    fullName: string;
+    email: string;
+    role: "admin" | "user";
+    plan: "free" | "pro" | "enterprise";
   } | null>(null);
 
   const [notifications, setNotifications] = useState<
@@ -133,6 +142,14 @@ export function RankPulseApp() {
     } catch {
       checkAiHealth("");
     }
+    fetch("/api/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.authenticated && d?.user) {
+          setCurrentUser(d.user);
+        }
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -371,6 +388,7 @@ ${keywords
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         criticalIssueCount={unresolvedCriticals}
+        isAdmin={currentUser?.role === "admin"}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -393,6 +411,7 @@ ${keywords
           aiConnected={aiStatus?.connected ?? null}
           notifications={notifications}
           onNavigate={setActiveSection}
+          currentUser={currentUser}
         />
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto flex flex-col gap-6">
@@ -575,6 +594,21 @@ ${keywords
               audit={auditData}
               auditing={auditLoading}
               onRunAuditUrl={handleRunLiveAudit}
+              onToast={showToast}
+            />
+          ) : null}
+
+          {activeSection === "billing" ? (
+            <BillingPlansView
+              currentPlan={currentUser?.plan ?? "free"}
+              isAuthenticated={Boolean(currentUser)}
+              onToast={showToast}
+            />
+          ) : null}
+
+          {activeSection === "admin-panel" ? (
+            <AdminPanelView
+              currentUserId={currentUser?.id}
               onToast={showToast}
             />
           ) : null}

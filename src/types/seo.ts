@@ -24,6 +24,8 @@ export type NavSectionId =
   | "url-analyzer"
   | "seo-reports"
   | "projects"
+  | "billing"
+  | "admin-panel"
   | "settings";
 
 export type KeywordIntent = "Informational" | "Commercial" | "Transactional" | "Navigational";
