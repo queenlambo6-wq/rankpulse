@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { metric } from "@vercel/functions";
 import { crawlWebsiteForAudit } from "@/lib/crawler";
 import { generateLiveBacklinkAndGapIntel, resolveGeminiApiKey } from "@/lib/geminiSeo";
+import { resolveProviderCredentials } from "@/lib/seoProviders";
+import { discoverAndVerifyRealBacklinks } from "@/lib/backlinkVerifier";
 
 export async function POST(req: NextRequest) {
   const startedAt = performance.now();
@@ -12,30 +14,54 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Please enter a domain to inspect." }, { status: 400 });
     }
 
+    const cleanDomain = rawDomain
+      .replace(/^https?:\/\//i, "")
+      .split("/")[0]
+      .toLowerCase();
+
     const apiKey = resolveGeminiApiKey(req.headers.get("x-gemini-api-key"));
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "Configure GEMINI_API_KEY in environment variables or Settings." },
-        { status: 400 }
-      );
+    const creds = resolveProviderCredentials(req.headers);
+
+    // Run real backlink discovery & live HTML verification in parallel with crawl + keyword gaps
+    const [realBacklinksRes, crawlRes] = await Promise.all([
+      discoverAndVerifyRealBacklinks({ domain: cleanDomain, creds }),
+      crawlWebsiteForAudit(cleanDomain, { maxPages: 1 }).catch(() => null),
+    ]);
+
+    let keywordGaps: Array<{
+      keyword: string;
+      competitorDomain: string;
+      competitorPos: number;
+      yourPos: string;
+      volume: number;
+      kd: number;
+    }> = [];
+
+    if (apiKey) {
+      try {
+        const snap = crawlRes?.snapshot;
+        const context = snap
+          ? `Title: ${snap.title} | Description: ${snap.metaDescription}`
+          : `Domain: ${cleanDomain}`;
+        const aiGap = await generateLiveBacklinkAndGapIntel({
+          domain: cleanDomain,
+          context,
+          apiKey,
+        });
+        keywordGaps = aiGap.keywordGaps || [];
+      } catch {
+        // Keep real verified backlinks even if Gemini keyword gap hits transient limit
+      }
     }
-
-    const audit = await crawlWebsiteForAudit(rawDomain);
-    const snap = audit.snapshot;
-    const context = snap
-      ? `Title: ${snap.title} | Description: ${snap.metaDescription} | External links on homepage: ${snap.externalLinks.slice(0, 8).join(", ")}`
-      : `Domain: ${audit.domain}`;
-
-    const intel = await generateLiveBacklinkAndGapIntel({
-      domain: audit.domain,
-      context,
-      apiKey,
-    });
 
     metric("seo.backlinks.analyzed", 1, { outcome: "success" });
     return NextResponse.json({
-      domain: audit.domain,
-      ...intel,
+      domain: cleanDomain,
+      accuracyTier: realBacklinksRes.accuracyTier,
+      verifiedCount: realBacklinksRes.backlinks.filter((b) => b.verified).length,
+      referringBacklinks: realBacklinksRes.backlinks,
+      anchorDistribution: realBacklinksRes.anchorDistribution,
+      keywordGaps,
       source: "live",
     });
   } catch (err) {

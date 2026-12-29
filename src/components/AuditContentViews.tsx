@@ -1127,6 +1127,19 @@ export function SpeedCheckerView({
   );
 }
 
+interface VerifiedBacklinkItem {
+  sourceDomain: string;
+  sourceUrl: string;
+  targetUrl: string;
+  anchorText: string;
+  relType: "Dofollow" | "Nofollow" | "UGC" | "Sponsored";
+  domainRating: number;
+  httpStatus: number;
+  verified: boolean;
+  discoverySource: string;
+  firstSeen: string;
+}
+
 interface LinksAndCompetitorsViewProps {
   mode: "backlink-checker" | "backlink-analytics" | "competitor-analysis";
   profile: DomainProfile;
@@ -1146,16 +1159,13 @@ export function LinksAndCompetitorsView({
 }: LinksAndCompetitorsViewProps) {
   const [domainInput, setDomainInput] = useState(profile.domain);
   const [fetchingIntel, setFetchingIntel] = useState(false);
+  const [verifyingUrl, setVerifyingUrl] = useState<string | null>(null);
+  const [relFilter, setRelFilter] = useState<"all" | "verified" | "Dofollow" | "Nofollow" | "UGC">("all");
   const [intel, setIntel] = useState<{
     domain: string;
-    referringBacklinks: Array<{
-      sourceDomain: string;
-      sourceUrl: string;
-      anchorText: string;
-      authority: number;
-      type: "Dofollow" | "Nofollow";
-      firstSeen: string;
-    }>;
+    accuracyTier: string;
+    verifiedCount: number;
+    referringBacklinks: VerifiedBacklinkItem[];
     anchorDistribution: Array<{ anchor: string; share: number }>;
     keywordGaps: Array<{
       keyword: string;
@@ -1182,7 +1192,9 @@ export function LinksAndCompetitorsView({
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || "Backlink analysis failed");
       setIntel(data);
-      onToast(`Loaded live backlink & keyword gap intelligence for ${data.domain}`);
+      onToast(
+        `Found ${data.referringBacklinks?.length || 0} real backlinks (${data.verifiedCount || 0} verified live) for ${data.domain}`
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Backlink lookup failed");
     } finally {
@@ -1190,29 +1202,104 @@ export function LinksAndCompetitorsView({
     }
   };
 
+  const handleVerifySingle = async (row: VerifiedBacklinkItem) => {
+    if (!intel) return;
+    setVerifyingUrl(row.sourceUrl);
+    try {
+      const res = await fetch("/api/backlinks/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceUrl: row.sourceUrl, targetDomain: intel.domain }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Verification failed");
+      setIntel((prev) =>
+        prev
+          ? {
+              ...prev,
+              referringBacklinks: prev.referringBacklinks.map((item) =>
+                item.sourceUrl === row.sourceUrl
+                  ? {
+                      ...item,
+                      verified: Boolean(data.verified),
+                      httpStatus: Number(data.httpStatus || item.httpStatus),
+                      anchorText: data.verified && data.anchorText ? data.anchorText : item.anchorText,
+                      targetUrl: data.verified && data.targetUrl ? data.targetUrl : item.targetUrl,
+                      relType: data.verified && data.relType ? data.relType : item.relType,
+                    }
+                  : item
+              ),
+            }
+          : prev
+      );
+      onToast(
+        data.verified
+          ? `Confirmed live <a href> link on ${row.sourceDomain} (${data.relType})`
+          : `Checked ${row.sourceDomain} (HTTP ${data.httpStatus || "ERR"}) — click link to inspect`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Live verification failed");
+    } finally {
+      setVerifyingUrl(null);
+    }
+  };
+
+  const filteredBacklinks = useMemo(() => {
+    if (!intel) return [];
+    return intel.referringBacklinks.filter((b) => {
+      if (relFilter === "verified") return b.verified;
+      if (relFilter !== "all") return b.relType === relFilter;
+      return true;
+    });
+  }, [intel, relFilter]);
+
+  const exportBacklinksCsv = () => {
+    if (!intel) return;
+    const header = "SourceDomain,SourceURL,TargetURL,AnchorText,RelType,DR,HTTPStatus,Verified,DiscoverySource";
+    const lines = filteredBacklinks.map(
+      (b) =>
+        `"${b.sourceDomain}","${b.sourceUrl}","${b.targetUrl}","${b.anchorText.replace(/"/g, '""')}","${
+          b.relType
+        }",${b.domainRating},${b.httpStatus},${b.verified},"${b.discoverySource}"`
+    );
+    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `rankpulse-backlinks-${intel.domain}.csv`;
+    a.click();
+    onToast(`Exported ${filteredBacklinks.length} verified backlinks to CSV`);
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="font-headline text-headline-lg text-light-on-surface">
-            {mode === "backlink-checker"
-              ? "Backlink Checker"
-              : mode === "backlink-analytics"
-              ? "Backlink Analytics"
-              : "Competitor Gap Analysis"}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-headline text-headline-lg text-light-on-surface">
+              {mode === "backlink-checker"
+                ? "Backlink Checker"
+                : mode === "backlink-analytics"
+                ? "Backlink Analytics"
+                : "Competitor Gap Analysis"}
+            </h1>
+            {intel ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                {intel.accuracyTier}
+              </span>
+            ) : null}
+          </div>
           <p className="font-body text-body-md text-light-on-surface-variant">
-            Live authority benchmarks, referring backlinks, anchor text distribution, and competitor keyword gaps for{" "}
+            Discover and verify real clickable referring pages, exact anchor texts, Dofollow/Nofollow/UGC attributes, and Domain Rating for{" "}
             <span className="font-mono text-mono-sm text-light-primary">{profile.domain}</span>.
           </p>
         </div>
 
-        <form onSubmit={handleAnalyzeAll} className="flex items-center gap-2">
+        <form onSubmit={handleAnalyzeAll} className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={domainInput}
             onChange={(e) => setDomainInput(e.target.value)}
-            placeholder="Analyze any live domain (e.g. vercel.com)..."
+            placeholder="Analyze any domain (e.g. vercel.com)..."
             className="w-64 px-3 py-2 rounded bg-light-surface-container-lowest border border-light-outline-variant font-mono text-body-sm text-light-on-surface"
           />
           <button
@@ -1221,9 +1308,9 @@ export function LinksAndCompetitorsView({
             className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[18px]">
-              {analyzing || fetchingIntel ? "hourglass_top" : "compare_arrows"}
+              {analyzing || fetchingIntel ? "hourglass_top" : "link"}
             </span>
-            <span>{analyzing || fetchingIntel ? "Analyzing Live..." : "Analyze Domain"}</span>
+            <span>{analyzing || fetchingIntel ? "Verifying Backlinks..." : "Check Real Backlinks"}</span>
           </button>
         </form>
       </section>
@@ -1231,7 +1318,7 @@ export function LinksAndCompetitorsView({
       <section className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm">
           <span className="font-label text-label-lg text-light-on-surface-variant">
-            Authority Score
+            Domain Rating / Authority
           </span>
           <p className="font-headline text-headline-lg text-light-on-surface tabular-nums mt-1">
             {profile.authorityScore} / 100
@@ -1239,10 +1326,10 @@ export function LinksAndCompetitorsView({
         </div>
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm">
           <span className="font-label text-label-lg text-light-on-surface-variant">
-            Total Backlinks
+            Verified Live Backlinks
           </span>
-          <p className="font-headline text-headline-lg text-light-on-surface tabular-nums mt-1">
-            {profile.totalBacklinks}
+          <p className="font-headline text-headline-lg text-success tabular-nums mt-1">
+            {intel ? `${intel.verifiedCount} / ${intel.referringBacklinks.length}` : profile.totalBacklinks}
           </p>
         </div>
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm">
@@ -1257,7 +1344,7 @@ export function LinksAndCompetitorsView({
           <span className="font-label text-label-lg text-light-on-surface-variant">
             Dofollow Share
           </span>
-          <p className="font-headline text-headline-lg text-success tabular-nums mt-1">
+          <p className="font-headline text-headline-lg text-light-primary tabular-nums mt-1">
             {profile.dofollowRatio}%
           </p>
         </div>
@@ -1266,86 +1353,187 @@ export function LinksAndCompetitorsView({
       {intel ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <section className="lg:col-span-8 bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
-            <header className="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between">
-              <h2 className="font-headline text-headline-sm text-light-on-surface">
-                Top Referring Backlinks — {intel.domain}
-              </h2>
-              <span className="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
-                Live AI Crawl
-              </span>
+            <header className="px-5 py-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-headline text-headline-sm text-light-on-surface">
+                  Clickable Verified Backlinks — {intel.domain}
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant">
+                  Click any Source or Target URL to open and verify the live link directly in your browser.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={relFilter}
+                  onChange={(e) =>
+                    setRelFilter(e.target.value as "all" | "verified" | "Dofollow" | "Nofollow" | "UGC")
+                  }
+                  className="px-2.5 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant text-body-sm"
+                >
+                  <option value="all">All Links ({intel.referringBacklinks.length})</option>
+                  <option value="verified">Verified Live Only</option>
+                  <option value="Dofollow">Dofollow</option>
+                  <option value="Nofollow">Nofollow</option>
+                  <option value="UGC">UGC</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={exportBacklinksCsv}
+                  className="px-3 py-1.5 rounded border border-light-outline-variant hover:bg-light-surface-container-low font-label text-label-sm cursor-pointer"
+                >
+                  Export CSV
+                </button>
+              </div>
             </header>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
-                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
-                      Source Domain &amp; URL
-                    </th>
-                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
-                      Anchor Text
-                    </th>
-                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
-                      Type
-                    </th>
-                    <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
-                      AS
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-light-outline-variant text-body-sm">
-                  {intel.referringBacklinks.map((b, i) => (
-                    <tr key={i} className="hover:bg-light-surface-container-low">
-                      <td className="px-4 py-3">
-                        <span className="font-semibold text-light-on-surface block">
-                          {b.sourceDomain}
-                        </span>
-                        <span className="font-mono text-mono-sm text-light-primary break-all">
-                          {b.sourceUrl}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-light-on-surface">{b.anchorText}</td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
-                            b.type === "Dofollow"
-                              ? "bg-success-container text-on-success-container"
-                              : "bg-light-surface-container text-light-on-surface-variant"
-                          }`}
-                        >
-                          {b.type}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums font-semibold">
-                        {b.authority}
-                      </td>
+
+            {filteredBacklinks.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
+                      <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                        Referring Page (Click to Verify)
+                      </th>
+                      <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                        Anchor &amp; Target URL
+                      </th>
+                      <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                        Link Type
+                      </th>
+                      <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                        DR
+                      </th>
+                      <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                        Check
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant text-body-sm">
+                    {filteredBacklinks.map((b, i) => (
+                      <tr key={`${b.sourceUrl}-${i}`} className="hover:bg-light-surface-container-low">
+                        <td className="px-4 py-3.5 max-w-[260px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-light-on-surface">
+                              {b.sourceDomain}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-light-surface-container text-light-on-surface-variant font-label text-[11px]">
+                              {b.discoverySource}
+                            </span>
+                          </div>
+                          <a
+                            href={b.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono text-mono-sm text-light-primary hover:underline break-all mt-0.5"
+                          >
+                            <span>{b.sourceUrl}</span>
+                            <span className="material-symbols-outlined text-[14px] shrink-0">
+                              open_in_new
+                            </span>
+                          </a>
+                        </td>
+                        <td className="px-4 py-3.5 max-w-[240px]">
+                          <span className="font-semibold text-light-on-surface block truncate" title={b.anchorText}>
+                            &ldquo;{b.anchorText}&rdquo;
+                          </span>
+                          <a
+                            href={b.targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono text-mono-sm text-light-on-surface-variant hover:text-light-primary hover:underline break-all mt-0.5"
+                          >
+                            <span>→ {b.targetUrl}</span>
+                          </a>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex flex-col gap-1 items-start">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
+                                b.relType === "Dofollow"
+                                  ? "bg-success-container text-on-success-container"
+                                  : b.relType === "UGC"
+                                  ? "bg-info-container text-on-info-container"
+                                  : "bg-light-surface-container text-light-on-surface-variant"
+                              }`}
+                            >
+                              {b.relType}
+                            </span>
+                            {b.verified ? (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-label text-success">
+                                <span className="material-symbols-outlined text-[13px]">verified</span>
+                                Verified Live
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-label text-light-on-surface-variant">
+                                Citation (HTTP {b.httpStatus || "—"})
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-right tabular-nums font-semibold">
+                          {b.domainRating}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <button
+                            type="button"
+                            disabled={verifyingUrl === b.sourceUrl}
+                            onClick={() => handleVerifySingle(b)}
+                            className="px-2.5 py-1 rounded border border-light-outline-variant hover:border-light-primary font-label text-label-sm cursor-pointer disabled:opacity-50"
+                          >
+                            {verifyingUrl === b.sourceUrl ? "Checking..." : "Re-Verify"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-8 text-center text-body-sm text-light-on-surface-variant">
+                No public index backlinks matched this filter. Connect a <strong>DataForSEO</strong> account in Settings for full trillion-link backlink index coverage.
+              </div>
+            )}
           </section>
 
           <section className="lg:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
             <h2 className="font-headline text-headline-sm text-light-on-surface">
-              Anchor Text Distribution
+              Measured Anchor Text Distribution
             </h2>
-            {intel.anchorDistribution.map((a) => (
-              <div key={a.anchor} className="flex flex-col gap-1 text-body-sm">
-                <div className="flex justify-between">
-                  <span className="font-semibold">{a.anchor}</span>
-                  <span className="tabular-nums text-light-on-surface-variant">{a.share}%</span>
+            {intel.anchorDistribution.length > 0 ? (
+              intel.anchorDistribution.map((a) => (
+                <div key={a.anchor} className="flex flex-col gap-1 text-body-sm">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-semibold truncate">{a.anchor}</span>
+                    <span className="tabular-nums text-light-on-surface-variant shrink-0">
+                      {a.share}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-light-surface-container-low overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-light-primary"
+                      style={{ width: `${Math.min(100, a.share)}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="w-full h-2 rounded-full bg-light-surface-container-low overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-light-primary"
-                    style={{ width: `${Math.min(100, a.share)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              ))
+            ) : (
+              <p className="text-body-sm text-light-on-surface-variant">
+                Run a live backlink check to calculate anchor text shares.
+              </p>
+            )}
           </section>
         </div>
-      ) : null}
+      ) : (
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-8 text-center flex flex-col items-center gap-2">
+          <span className="material-symbols-outlined text-[34px] text-light-primary">link</span>
+          <p className="font-title text-title-md text-light-on-surface">
+            Click &ldquo;Check Real Backlinks&rdquo; to discover &amp; verify live clickable backlinks
+          </p>
+          <p className="font-body text-body-sm text-light-on-surface-variant max-w-lg">
+            Queries Wikipedia citations, Hacker News, Reddit, Serper Google Index, and DataForSEO (if connected), then inspects live HTML <code className="font-mono">&lt;a href&gt;</code> tags to confirm real anchor text and Dofollow/Nofollow status.
+          </p>
+        </section>
+      )}
 
       {intel && intel.keywordGaps.length > 0 ? (
         <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
