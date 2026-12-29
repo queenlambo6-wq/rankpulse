@@ -515,6 +515,137 @@ export function WebsiteAuditView({
           )}
         </aside>
       </section>
+
+      {/* Real RDAP Domain Age & DNS Telemetry */}
+      {audit.telemetry ? (
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm grid grid-cols-2 sm:grid-cols-5 gap-3 text-body-sm">
+          <div>
+            <span className="text-label-sm font-label text-light-on-surface-variant block">
+              Domain Age (RDAP)
+            </span>
+            <span className="font-mono text-mono-sm font-semibold text-light-on-surface">
+              {audit.telemetry.domainAgeYears !== null
+                ? `${audit.telemetry.domainAgeYears} yrs (${audit.telemetry.domainCreatedAt})`
+                : "Unavailable"}
+            </span>
+          </div>
+          <div>
+            <span className="text-label-sm font-label text-light-on-surface-variant block">
+              Registrar
+            </span>
+            <span className="font-mono text-mono-sm text-light-on-surface truncate block">
+              {audit.telemetry.registrar || "Privacy / Hidden"}
+            </span>
+          </div>
+          <div>
+            <span className="text-label-sm font-label text-light-on-surface-variant block">
+              IPv4 / IPv6 DNS
+            </span>
+            <span className="font-mono text-mono-sm text-light-on-surface">
+              {audit.telemetry.ipAddresses[0] || "Resolved"} • IPv6:{" "}
+              {audit.telemetry.hasIpv6 ? "Yes" : "No"}
+            </span>
+          </div>
+          <div>
+            <span className="text-label-sm font-label text-light-on-surface-variant block">
+              Email Auth (SPF / DMARC)
+            </span>
+            <span className="font-mono text-mono-sm text-light-on-surface">
+              SPF: {audit.telemetry.hasSpf ? "Pass" : "Missing"} • DMARC:{" "}
+              {audit.telemetry.hasDmarc ? "Pass" : "Missing"}
+            </span>
+          </div>
+          <div>
+            <span className="text-label-sm font-label text-light-on-surface-variant block">
+              Measured Open PageRank
+            </span>
+            <span className="font-mono text-mono-sm font-semibold text-light-primary">
+              {audit.telemetry.openPageRank !== null
+                ? `${audit.telemetry.openPageRank}/100 (Rank #${audit.telemetry.openPageRankGlobalRank || "—"})`
+                : "Connect free OPR key"}
+            </span>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Multi-Page Crawled URLs Breakdown Table */}
+      {audit.crawledPages && audit.crawledPages.length > 0 ? (
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden shadow-sm">
+          <header className="px-5 py-4 border-b border-light-outline-variant flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                Multi-Page Crawl Breakdown ({audit.crawledPages.length} Live Pages)
+              </h2>
+              <p className="font-body text-body-sm text-light-on-surface-variant">
+                Real per-URL HTTP status, latency, word count, title length, canonicals, and structured data.
+              </p>
+            </div>
+          </header>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    Crawled URL
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    Status
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    TTFB
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    Words
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    Title / Meta
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    H1 / Canon.
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant text-body-sm">
+                {audit.crawledPages.map((pg) => (
+                  <tr key={pg.url} className="hover:bg-light-surface-container-low">
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-mono-sm text-light-primary block break-all">
+                        {pg.url}
+                      </span>
+                      <span className="text-label-sm text-light-on-surface-variant truncate block max-w-md">
+                        {pg.title || "(missing title)"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
+                          pg.statusCode >= 200 && pg.statusCode < 300
+                            ? "bg-success-container text-on-success-container"
+                            : "bg-light-error-container text-light-on-error-container"
+                        }`}
+                      >
+                        {pg.statusCode || "ERR"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums text-light-on-surface-variant">
+                      {pg.responseTimeMs} ms
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums font-semibold">
+                      {pg.wordCount.toLocaleString()}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums text-light-on-surface-variant">
+                      {pg.titleLength}c / {pg.metaDescriptionLength}c
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      H1:{pg.h1Count} • {pg.hasCanonical ? "✓" : "✗"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

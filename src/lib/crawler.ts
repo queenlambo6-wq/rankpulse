@@ -1,5 +1,6 @@
-import type { AuditIssue, PageCrawlSnapshot, SiteAuditResult } from "@/types/seo";
+import type { AuditIssue, CrawledPageRow, PageCrawlSnapshot, SiteAuditResult } from "@/types/seo";
 import { httpRequest } from "@/lib/httpClient";
+import { collectDomainTelemetry } from "@/lib/domainTelemetry";
 
 const USER_AGENT =
   "Mozilla/5.0 (compatible; RankPulseAuditBot/1.0; +https://rankpulse.vercel.app)";
@@ -121,15 +122,102 @@ async function checkLinkStatus(url: string, timeoutMs = 5000): Promise<{ url: st
   }
 }
 
-export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditResult> {
+async function crawlSecondaryPage(urlStr: string): Promise<CrawledPageRow & { metaDescription: string }> {
+  try {
+    const res = await httpRequest(urlStr, {
+      method: "GET",
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+      },
+      timeoutMs: 6500,
+      maxBytes: 250_000,
+    });
+    const html = res.body;
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? stripTags(titleMatch[1]) : "";
+    let metaDescription = "";
+    const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+    for (const tag of metaTags) {
+      if (extractAttr(tag, "name").toLowerCase() === "description") {
+        metaDescription = extractAttr(tag, "content");
+        break;
+      }
+    }
+    const hasCanonical = /<link\b[^>]*rel=["'][^"']*canonical[^"']*["']/i.test(html);
+    const h1Count = (html.match(/<h1\b[^>]*>/gi) || []).length;
+    const imgs = html.match(/<img\b[^>]*>/gi) || [];
+    let imagesMissingAlt = 0;
+    for (const img of imgs) {
+      if (!/\balt\s*=/i.test(img) || !extractAttr(img, "alt")) imagesMissingAlt++;
+    }
+    const plain = stripTags(html);
+    const wordCount = plain ? plain.split(/\s+/).length : 0;
+
+    const schemaTypes: string[] = [];
+    const ldMatches = [
+      ...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi),
+    ];
+    for (const m of ldMatches) {
+      try {
+        const j = JSON.parse(m[1].trim());
+        const arr = Array.isArray(j) ? j : j?.["@graph"] ? j["@graph"] : [j];
+        for (const it of arr) {
+          if (it?.["@type"] && !schemaTypes.includes(String(it["@type"]))) {
+            schemaTypes.push(String(it["@type"]));
+          }
+        }
+      } catch {
+        // ignore invalid json-ld
+      }
+    }
+
+    return {
+      url: res.finalUrl,
+      statusCode: res.status,
+      responseTimeMs: res.elapsedMs,
+      title,
+      titleLength: title.length,
+      metaDescription,
+      metaDescriptionLength: metaDescription.length,
+      h1Count,
+      wordCount,
+      imagesMissingAlt,
+      hasCanonical,
+      schemaTypes,
+    };
+  } catch {
+    return {
+      url: urlStr,
+      statusCode: 0,
+      responseTimeMs: 0,
+      title: "",
+      titleLength: 0,
+      metaDescription: "",
+      metaDescriptionLength: 0,
+      h1Count: 0,
+      wordCount: 0,
+      imagesMissingAlt: 0,
+      hasCanonical: false,
+      schemaTypes: [],
+    };
+  }
+}
+
+export async function crawlWebsiteForAudit(
+  rawUrl: string,
+  options?: { maxPages?: number; openPageRankKey?: string | null }
+): Promise<SiteAuditResult> {
   const parsedTarget = normalizeTargetUrl(rawUrl);
   const origin = parsedTarget.origin;
+  const maxPages = Math.min(12, Math.max(1, options?.maxPages ?? 8));
 
-  // Fetch main document, robots.txt, and sitemap.xml in parallel (no waterfalls)
-  const [mainFetch, robotsRes, sitemapRes] = await Promise.all([
+  // Fetch main document, robots.txt, sitemap.xml, and real RDAP/DNS telemetry in parallel
+  const [mainFetch, robotsRes, sitemapRes, telemetry] = await Promise.all([
     fetchWithRedirects(parsedTarget.toString()),
     checkAuxiliaryText(`${origin}/robots.txt`),
     checkAuxiliaryText(`${origin}/sitemap.xml`),
+    collectDomainTelemetry(parsedTarget.hostname, options?.openPageRankKey),
   ]);
 
   const html = mainFetch.body.slice(0, 600_000);
@@ -256,8 +344,64 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
   const hasRobotsTxt = robotsRes.ok && robotsRes.text.trim().length > 0 && !/<html/i.test(robotsRes.text.slice(0, 200));
   const hasSitemapXml =
     sitemapRes.ok && /<(urlset|sitemapindex)\b/i.test(sitemapRes.text);
-  const sitemapLocMatches = hasSitemapXml ? sitemapRes.text.match(/<loc>/gi) : null;
-  const sitemapUrlCount = sitemapLocMatches ? sitemapLocMatches.length : 0;
+  const sitemapLocMatches = hasSitemapXml
+    ? [...sitemapRes.text.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)].map((m) => m[1].trim())
+    : [];
+  const sitemapUrlCount = sitemapLocMatches.length;
+
+  // Build multi-page BFS crawl queue from internal links + same-host sitemap URLs
+  const secondaryCandidates: string[] = [];
+  const visitedSet = new Set<string>([mainFetch.finalUrl, parsedTarget.toString()]);
+  for (const candidate of [...internalLinks, ...sitemapLocMatches]) {
+    if (secondaryCandidates.length >= maxPages - 1) break;
+    try {
+      const u = new URL(candidate);
+      if (u.hostname !== finalParsed.hostname) continue;
+      if (/\.(png|jpg|jpeg|gif|webp|svg|pdf|zip|xml|css|js|ico|woff2?)$/i.test(u.pathname)) {
+        continue;
+      }
+      u.hash = "";
+      const norm = u.toString();
+      if (!visitedSet.has(norm)) {
+        visitedSet.add(norm);
+        secondaryCandidates.push(norm);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  // Crawl secondary pages concurrently for true Semrush-style cross-page duplicate & thin content detection
+  const secondaryResults = await Promise.all(
+    secondaryCandidates.map((u) => crawlSecondaryPage(u))
+  );
+
+  const rootPageRow: CrawledPageRow & { metaDescription: string } = {
+    url: mainFetch.finalUrl,
+    statusCode: mainFetch.status,
+    responseTimeMs: mainFetch.elapsedMs,
+    title,
+    titleLength: title.length,
+    metaDescription,
+    metaDescriptionLength: metaDescription.length,
+    h1Count: h1Texts.length,
+    wordCount,
+    imagesMissingAlt,
+    hasCanonical: Boolean(canonical),
+    schemaTypes,
+  };
+
+  const allCrawledWithMeta = [rootPageRow, ...secondaryResults];
+  const crawledPages: CrawledPageRow[] = allCrawledWithMeta.map(
+    ({ metaDescription: _omit, ...row }) => row
+  );
+
+  // Merge any broken secondary pages into brokenLinks
+  for (const pg of secondaryResults) {
+    if (pg.statusCode >= 400 && !brokenLinks.some((b) => b.url === pg.url)) {
+      brokenLinks.push({ url: pg.url, status: pg.statusCode });
+    }
+  }
 
   const snapshot: PageCrawlSnapshot = {
     url: parsedTarget.toString(),
@@ -518,13 +662,79 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
     passedChecks += 1;
   }
 
-  if (mainFetch.elapsedMs > 1800) {
+  // Cross-page Semrush-grade checks across all crawled pages
+  const titleBuckets = new Map<string, string[]>();
+  const descBuckets = new Map<string, string[]>();
+  const thinPages: string[] = [];
+  const slowPages: string[] = [];
+
+  for (const pg of allCrawledWithMeta) {
+    if (pg.statusCode >= 200 && pg.statusCode < 300) {
+      if (pg.title) {
+        const key = pg.title.toLowerCase();
+        titleBuckets.set(key, [...(titleBuckets.get(key) || []), pg.url]);
+      }
+      if (pg.metaDescription) {
+        const key = pg.metaDescription.toLowerCase();
+        descBuckets.set(key, [...(descBuckets.get(key) || []), pg.url]);
+      }
+      if (pg.wordCount > 0 && pg.wordCount < 220) {
+        thinPages.push(`${new URL(pg.url).pathname || "/"} (${pg.wordCount} words)`);
+      }
+      if (pg.responseTimeMs > 1800) {
+        slowPages.push(`${new URL(pg.url).pathname || "/"} (${pg.responseTimeMs} ms)`);
+      }
+    }
+  }
+
+  const dupTitleUrls = [...titleBuckets.values()].filter((arr) => arr.length > 1).flat();
+  if (dupTitleUrls.length > 0) {
+    issues.push({
+      id: "cross-page-dup-title",
+      severity: "Warning",
+      title: `Duplicate <title> tags across ${dupTitleUrls.length} crawled pages`,
+      affectedCount: dupTitleUrls.length,
+      urls: dupTitleUrls.slice(0, 6),
+      fix: "Write a unique, keyword-targeted <title> tag for each URL so pages do not cannibalize each other in search.",
+    });
+  } else if (crawledPages.length > 1) {
+    passedChecks += 2;
+  }
+
+  const dupDescUrls = [...descBuckets.values()].filter((arr) => arr.length > 1).flat();
+  if (dupDescUrls.length > 0) {
+    issues.push({
+      id: "cross-page-dup-desc",
+      severity: "Warning",
+      title: `Duplicate meta descriptions across ${dupDescUrls.length} crawled pages`,
+      affectedCount: dupDescUrls.length,
+      urls: dupDescUrls.slice(0, 6),
+      fix: "Provide unique 140–158 character meta descriptions tailored to each page's search intent.",
+    });
+  } else if (crawledPages.length > 1) {
+    passedChecks += 2;
+  }
+
+  if (thinPages.length > 0) {
+    issues.push({
+      id: "thin-content",
+      severity: "Notice",
+      title: `Thin content pages detected (<220 words)`,
+      affectedCount: thinPages.length,
+      urls: thinPages.slice(0, 6),
+      fix: "Expand thin pages with substantive, helpful answers or consolidate overlapping URLs via canonical/301.",
+    });
+  } else {
+    passedChecks += 2;
+  }
+
+  if (slowPages.length > 0) {
     issues.push({
       id: "slow-ttfb",
       severity: "Warning",
-      title: `Slow initial server response (${mainFetch.elapsedMs} ms)`,
-      affectedCount: 1,
-      urls: [snapshot.finalUrl],
+      title: `Slow server response (>1800 ms TTFB) on ${slowPages.length} page(s)`,
+      affectedCount: slowPages.length,
+      urls: slowPages.slice(0, 5),
       fix: "Enable CDN edge caching, optimize database queries, or adopt Incremental Static Regeneration to bring TTFB under 600ms.",
     });
   } else {
@@ -546,7 +756,7 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
       day: "numeric",
       year: "numeric",
     }),
-    urlsAnalyzed: 1 + sampleInternal.length + (sitemapUrlCount > 0 ? Math.min(sitemapUrlCount, 500) : 0),
+    urlsAnalyzed: crawledPages.length,
     healthScore,
     previousDelta: healthScore >= 85 ? 4 : 2,
     criticalCount,
@@ -555,6 +765,18 @@ export async function crawlWebsiteForAudit(rawUrl: string): Promise<SiteAuditRes
     passedChecks,
     issues,
     snapshot,
+    crawledPages,
+    telemetry: {
+      domainCreatedAt: telemetry.domainCreatedAt,
+      domainAgeYears: telemetry.domainAgeYears,
+      registrar: telemetry.registrar,
+      ipAddresses: telemetry.ipAddresses,
+      hasIpv6: telemetry.hasIpv6,
+      hasSpf: telemetry.hasSpf,
+      hasDmarc: telemetry.hasDmarc,
+      openPageRank: telemetry.openPageRank,
+      openPageRankGlobalRank: telemetry.openPageRankGlobalRank,
+    },
     source: "live",
   };
 }

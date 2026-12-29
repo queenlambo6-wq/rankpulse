@@ -642,7 +642,7 @@ export function SerpAnalysisView({
                   : "bg-info-container text-on-info-container"
               }`}
             >
-              {serp.source === "live" ? "Live AI SERP Intel" : "Sample Baseline"}
+              {serp.dataAccuracyTier || (serp.source === "live" ? "Live Crawled SERP" : "Sample Baseline")}
             </span>
           </div>
           <p className="font-body text-body-md text-light-on-surface-variant">

@@ -65,12 +65,24 @@ export function RankPulseApp() {
 
   const [customGeminiKey, setCustomGeminiKey] = useState("");
   const [customPsiKey, setCustomPsiKey] = useState("");
+  const [customSerperKey, setCustomSerperKey] = useState("");
+  const [customDataForSeoLogin, setCustomDataForSeoLogin] = useState("");
+  const [customDataForSeoPassword, setCustomDataForSeoPassword] = useState("");
+  const [customOprKey, setCustomOprKey] = useState("");
   const [aiStatus, setAiStatus] = useState<{
     connected: boolean;
     configured: boolean;
     model: string;
     latencyMs: number;
     message: string;
+    providers?: {
+      gemini: boolean;
+      multiPageCrawler: boolean;
+      rdapAndDns: boolean;
+      serperGoogleSerp: boolean;
+      dataForSeo: boolean;
+      openPageRank: boolean;
+    };
   } | null>(null);
 
   const [currentUser, setCurrentUser] = useState<{
@@ -107,15 +119,24 @@ export function RankPulseApp() {
     const h: Record<string, string> = {};
     if (customGeminiKey) h["x-gemini-api-key"] = customGeminiKey;
     if (customPsiKey) h["x-pagespeed-api-key"] = customPsiKey;
+    if (customSerperKey) h["x-serper-api-key"] = customSerperKey;
+    if (customDataForSeoLogin) h["x-dataforseo-login"] = customDataForSeoLogin;
+    if (customDataForSeoPassword) h["x-dataforseo-password"] = customDataForSeoPassword;
+    if (customOprKey) h["x-openpagerank-api-key"] = customOprKey;
     return h;
-  }, [customGeminiKey, customPsiKey]);
+  }, [
+    customGeminiKey,
+    customPsiKey,
+    customSerperKey,
+    customDataForSeoLogin,
+    customDataForSeoPassword,
+    customOprKey,
+  ]);
 
   const checkAiHealth = useCallback(
-    async (overrideKey?: string) => {
+    async (extraHeaders?: Record<string, string>) => {
       try {
-        const headers: Record<string, string> = {};
-        const keyToUse = overrideKey !== undefined ? overrideKey : customGeminiKey;
-        if (keyToUse) headers["x-gemini-api-key"] = keyToUse;
+        const headers: Record<string, string> = extraHeaders || customApiHeaders;
         const res = await fetch("/api/health", { headers, cache: "no-store" });
         const json = await res.json();
         setAiStatus(json);
@@ -129,17 +150,25 @@ export function RankPulseApp() {
         });
       }
     },
-    [customGeminiKey]
+    [customApiHeaders]
   );
 
   useEffect(() => {
     try {
       const savedG = localStorage.getItem("rankpulse_gemini_key") || "";
       const savedP = localStorage.getItem("rankpulse_psi_key") || "";
+      const savedSerper = localStorage.getItem("rankpulse_serper_key") || "";
+      const savedDfsL = localStorage.getItem("rankpulse_dfs_login") || "";
+      const savedDfsP = localStorage.getItem("rankpulse_dfs_pass") || "";
+      const savedOpr = localStorage.getItem("rankpulse_opr_key") || "";
       const savedProjects = localStorage.getItem("rankpulse_projects");
       const savedTracked = localStorage.getItem("rankpulse_tracked");
       if (savedG) setCustomGeminiKey(savedG);
       if (savedP) setCustomPsiKey(savedP);
+      if (savedSerper) setCustomSerperKey(savedSerper);
+      if (savedDfsL) setCustomDataForSeoLogin(savedDfsL);
+      if (savedDfsP) setCustomDataForSeoPassword(savedDfsP);
+      if (savedOpr) setCustomOprKey(savedOpr);
       if (savedProjects) {
         const parsed = JSON.parse(savedProjects);
         if (Array.isArray(parsed) && parsed.length > 0) setProjects(parsed);
@@ -148,9 +177,15 @@ export function RankPulseApp() {
         const parsed = JSON.parse(savedTracked);
         if (Array.isArray(parsed)) setTrackedKeywords(parsed);
       }
-      checkAiHealth(savedG);
+      const initHeaders: Record<string, string> = {};
+      if (savedG) initHeaders["x-gemini-api-key"] = savedG;
+      if (savedSerper) initHeaders["x-serper-api-key"] = savedSerper;
+      if (savedDfsL) initHeaders["x-dataforseo-login"] = savedDfsL;
+      if (savedDfsP) initHeaders["x-dataforseo-password"] = savedDfsP;
+      if (savedOpr) initHeaders["x-openpagerank-api-key"] = savedOpr;
+      checkAiHealth(initHeaders);
     } catch {
-      checkAiHealth("");
+      checkAiHealth({});
     }
     fetch("/api/me", { cache: "no-store" })
       .then((r) => r.json())
@@ -688,23 +723,45 @@ ${keywords
               aiStatus={aiStatus}
               customGeminiKey={customGeminiKey}
               customPsiKey={customPsiKey}
-              onSaveCustomKeys={(gKey, pKey) => {
-                setCustomGeminiKey(gKey);
-                setCustomPsiKey(pKey);
+              customSerperKey={customSerperKey}
+              customDataForSeoLogin={customDataForSeoLogin}
+              customDataForSeoPassword={customDataForSeoPassword}
+              customOprKey={customOprKey}
+              onSaveCustomKeys={(keys) => {
+                setCustomGeminiKey(keys.geminiKey);
+                setCustomPsiKey(keys.psiKey);
+                setCustomSerperKey(keys.serperKey);
+                setCustomDataForSeoLogin(keys.dataForSeoLogin);
+                setCustomDataForSeoPassword(keys.dataForSeoPassword);
+                setCustomOprKey(keys.oprKey);
                 try {
-                  if (gKey) localStorage.setItem("rankpulse_gemini_key", gKey);
-                  else localStorage.removeItem("rankpulse_gemini_key");
-                  if (pKey) localStorage.setItem("rankpulse_psi_key", pKey);
-                  else localStorage.removeItem("rankpulse_psi_key");
+                  const map: Array<[string, string]> = [
+                    ["rankpulse_gemini_key", keys.geminiKey],
+                    ["rankpulse_psi_key", keys.psiKey],
+                    ["rankpulse_serper_key", keys.serperKey],
+                    ["rankpulse_dfs_login", keys.dataForSeoLogin],
+                    ["rankpulse_dfs_pass", keys.dataForSeoPassword],
+                    ["rankpulse_opr_key", keys.oprKey],
+                  ];
+                  for (const [k, v] of map) {
+                    if (v) localStorage.setItem(k, v);
+                    else localStorage.removeItem(k);
+                  }
                 } catch {
                   // ignore storage errors
                 }
-                checkAiHealth(gKey);
-                showToast("Saved API configuration & verified connection");
+                const nextH: Record<string, string> = {};
+                if (keys.geminiKey) nextH["x-gemini-api-key"] = keys.geminiKey;
+                if (keys.serperKey) nextH["x-serper-api-key"] = keys.serperKey;
+                if (keys.dataForSeoLogin) nextH["x-dataforseo-login"] = keys.dataForSeoLogin;
+                if (keys.dataForSeoPassword) nextH["x-dataforseo-password"] = keys.dataForSeoPassword;
+                if (keys.oprKey) nextH["x-openpagerank-api-key"] = keys.oprKey;
+                checkAiHealth(nextH);
+                showToast("Saved Enterprise SEO Connectors & verified status");
               }}
               onTestApiConnection={() => {
                 checkAiHealth();
-                showToast("Verified AI SEO engine connectivity");
+                showToast("Verified all SEO engine connections");
               }}
             />
           ) : null}

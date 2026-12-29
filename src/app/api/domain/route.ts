@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { metric } from "@vercel/functions";
 import { crawlWebsiteForAudit } from "@/lib/crawler";
 import { generateLiveDomainProfile, resolveGeminiApiKey } from "@/lib/geminiSeo";
+import { resolveProviderCredentials } from "@/lib/seoProviders";
 
 export async function POST(req: NextRequest) {
   const startedAt = performance.now();
@@ -12,7 +13,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Please enter a domain name." }, { status: 400 });
     }
 
-    const audit = await crawlWebsiteForAudit(rawDomain);
+    const creds = resolveProviderCredentials(req.headers);
+    const audit = await crawlWebsiteForAudit(rawDomain, {
+      maxPages: 6,
+      openPageRankKey: creds.openPageRankApiKey,
+    });
     const apiKey = resolveGeminiApiKey(req.headers.get("x-gemini-api-key"));
 
     if (!apiKey) {
@@ -26,9 +31,11 @@ export async function POST(req: NextRequest) {
     const crawlSummary = snap
       ? `Title: ${snap.title} | Description: ${snap.metaDescription} | H1: ${snap.h1Texts.join(
           " / "
-        )} | Internal URLs sample: ${snap.internalLinks.slice(0, 8).join(", ")} | Schema: ${snap.schemaTypes.join(
-          ", "
-        )}`
+        )} | Crawled Pages: ${audit.urlsAnalyzed} | Domain Age: ${
+          audit.telemetry?.domainAgeYears ?? "unknown"
+        } yrs | OpenPageRank: ${audit.telemetry?.openPageRank ?? "n/a"} | Internal URLs sample: ${snap.internalLinks
+          .slice(0, 8)
+          .join(", ")} | Schema: ${snap.schemaTypes.join(", ")}`
       : `Domain ${audit.domain} crawled with health score ${audit.healthScore}%`;
 
     const profile = await generateLiveDomainProfile({
@@ -40,6 +47,15 @@ export async function POST(req: NextRequest) {
       warningsCount: audit.warningCount,
       apiKey,
     });
+
+    // If real measured Open PageRank is available, override AI authority score with measured OPR
+    if (typeof audit.telemetry?.openPageRank === "number") {
+      profile.authorityScore = audit.telemetry.openPageRank;
+      profile.authorityDelta = "Measured OPR";
+      if (profile.competitors[0]?.isYou) {
+        profile.competitors[0].authority = audit.telemetry.openPageRank;
+      }
+    }
 
     metric("seo.domain.analyzed", 1, { outcome: "success" });
     return NextResponse.json({ profile, audit });

@@ -2,17 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { metric } from "@vercel/functions";
 import { crawlWebsiteForAudit } from "@/lib/crawler";
 import { generateAuditExecutiveSummary, resolveGeminiApiKey } from "@/lib/geminiSeo";
+import { resolveProviderCredentials } from "@/lib/seoProviders";
 
 export async function POST(req: NextRequest) {
   const startedAt = performance.now();
   try {
     const body = await req.json().catch(() => ({}));
     const rawUrl = String(body?.url || "").trim();
+    const maxPages = Number(body?.maxPages) || 8;
     if (!rawUrl) {
       return NextResponse.json({ error: "Please provide a URL to audit." }, { status: 400 });
     }
 
-    const auditResult = await crawlWebsiteForAudit(rawUrl);
+    const creds = resolveProviderCredentials(req.headers);
+    const auditResult = await crawlWebsiteForAudit(rawUrl, {
+      maxPages,
+      openPageRankKey: creds.openPageRankApiKey,
+    });
     const apiKey = resolveGeminiApiKey(req.headers.get("x-gemini-api-key"));
 
     if (apiKey && auditResult.snapshot) {
@@ -29,7 +35,7 @@ export async function POST(req: NextRequest) {
           apiKey,
         });
       } catch {
-        // Keep real crawl results even if AI summary hits quota
+        // Keep real multi-page crawl results even if AI summary hits quota
       }
     }
 

@@ -849,10 +849,29 @@ interface WorkspaceViewsProps {
     model: string;
     latencyMs: number;
     message: string;
+    providers?: {
+      gemini: boolean;
+      multiPageCrawler: boolean;
+      rdapAndDns: boolean;
+      serperGoogleSerp: boolean;
+      dataForSeo: boolean;
+      openPageRank: boolean;
+    };
   } | null;
   customGeminiKey: string;
   customPsiKey: string;
-  onSaveCustomKeys: (geminiKey: string, psiKey: string) => void;
+  customSerperKey: string;
+  customDataForSeoLogin: string;
+  customDataForSeoPassword: string;
+  customOprKey: string;
+  onSaveCustomKeys: (keys: {
+    geminiKey: string;
+    psiKey: string;
+    serperKey: string;
+    dataForSeoLogin: string;
+    dataForSeoPassword: string;
+    oprKey: string;
+  }) => void;
   onTestApiConnection: () => void;
 }
 
@@ -870,12 +889,20 @@ export function WorkspaceViews({
   aiStatus,
   customGeminiKey,
   customPsiKey,
+  customSerperKey,
+  customDataForSeoLogin,
+  customDataForSeoPassword,
+  customOprKey,
   onSaveCustomKeys,
   onTestApiConnection,
 }: WorkspaceViewsProps) {
   const [newDomain, setNewDomain] = useState("");
   const [geminiDraft, setGeminiDraft] = useState(customGeminiKey);
   const [psiDraft, setPsiDraft] = useState(customPsiKey);
+  const [serperDraft, setSerperDraft] = useState(customSerperKey);
+  const [dfsLoginDraft, setDfsLoginDraft] = useState(customDataForSeoLogin);
+  const [dfsPassDraft, setDfsPassDraft] = useState(customDataForSeoPassword);
+  const [oprDraft, setOprDraft] = useState(customOprKey);
 
   if (section === "projects") {
     return (
@@ -1070,47 +1097,143 @@ export function WorkspaceViews({
         </div>
       </section>
 
+      {/* Active Data Engines Status Grid */}
+      {aiStatus?.providers ? (
+        <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
+          <h2 className="font-headline text-headline-sm text-light-on-surface">
+            Active SEO Data Engines (Semrush-Grade Accuracy Stack)
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-body-sm">
+            {[
+              { name: "Multi-Page Technical Crawler", on: aiStatus.providers.multiPageCrawler, note: "Built-in Free" },
+              { name: "RDAP Domain Age & DNS", on: aiStatus.providers.rdapAndDns, note: "Built-in Free" },
+              { name: "Gemini 2.5 AI Engine", on: aiStatus.providers.gemini, note: "Active" },
+              { name: "Serper.dev Exact Google SERP", on: aiStatus.providers.serperGoogleSerp, note: "Optional Key" },
+              { name: "DataForSEO Exact Volume/CPC", on: aiStatus.providers.dataForSeo, note: "Optional Login" },
+              { name: "Open PageRank Authority", on: aiStatus.providers.openPageRank, note: "Free Key" },
+            ].map((eng) => (
+              <div
+                key={eng.name}
+                className="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-2"
+              >
+                <span className="font-semibold text-light-on-surface">{eng.name}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full font-label text-label-sm shrink-0 ${
+                    eng.on
+                      ? "bg-success-container text-on-success-container"
+                      : "bg-light-surface-container text-light-on-surface-variant"
+                  }`}
+                >
+                  {eng.on ? "Connected" : eng.note}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {/* Custom API Key Override Form */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onSaveCustomKeys(geminiDraft.trim(), psiDraft.trim());
+          onSaveCustomKeys({
+            geminiKey: geminiDraft.trim(),
+            psiKey: psiDraft.trim(),
+            serperKey: serperDraft.trim(),
+            dataForSeoLogin: dfsLoginDraft.trim(),
+            dataForSeoPassword: dfsPassDraft.trim(),
+            oprKey: oprDraft.trim(),
+          });
         }}
         className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
       >
         <div>
           <h2 className="font-headline text-headline-sm text-light-on-surface">
-            Optional API Key Overrides
+            Enterprise SEO Data Provider Connectors
           </h2>
           <p className="text-body-sm text-light-on-surface-variant">
-            Your deployment uses the encrypted server-side <code className="font-mono">GEMINI_API_KEY</code> environment variable automatically. You may optionally supply a custom key below (stored only in your browser localStorage).
+            Plug in optional SEO data provider keys below (or set them in Vercel Environment Variables) to unlock exact Google Ads search volumes, exact Google SERP rankings, and Common Crawl Open PageRank authority.
           </p>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label className="font-label text-label-lg text-light-on-surface">
-            Custom Gemini / Google AI API Key (Optional Override)
-          </label>
-          <input
-            type="password"
-            value={geminiDraft}
-            onChange={(e) => setGeminiDraft(e.target.value)}
-            placeholder="Leave blank to use server GEMINI_API_KEY..."
-            className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
-          />
-        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              Serper.dev API Key (Exact Google SERP — 2,500 free)
+            </label>
+            <input
+              type="password"
+              value={serperDraft}
+              onChange={(e) => setSerperDraft(e.target.value)}
+              placeholder="SERPER_API_KEY..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label className="font-label text-label-lg text-light-on-surface">
-            Google PageSpeed Insights API Key (Optional Higher Quota)
-          </label>
-          <input
-            type="password"
-            value={psiDraft}
-            onChange={(e) => setPsiDraft(e.target.value)}
-            placeholder="Optional PAGESPEED_API_KEY..."
-            className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
-          />
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              Open PageRank API Key (Free Domain Authority)
+            </label>
+            <input
+              type="password"
+              value={oprDraft}
+              onChange={(e) => setOprDraft(e.target.value)}
+              placeholder="OPENPAGERANK_API_KEY..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              DataForSEO Login (Exact Google Ads Vol &amp; CPC)
+            </label>
+            <input
+              type="text"
+              value={dfsLoginDraft}
+              onChange={(e) => setDfsLoginDraft(e.target.value)}
+              placeholder="DATAFORSEO_LOGIN email..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              DataForSEO Password
+            </label>
+            <input
+              type="password"
+              value={dfsPassDraft}
+              onChange={(e) => setDfsPassDraft(e.target.value)}
+              placeholder="DATAFORSEO_PASSWORD..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              Custom Gemini API Key (Optional Server Override)
+            </label>
+            <input
+              type="password"
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder="Leave blank to use server GEMINI_API_KEY..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-lg text-light-on-surface">
+              Google PageSpeed Insights Key (Optional Quota)
+            </label>
+            <input
+              type="password"
+              value={psiDraft}
+              onChange={(e) => setPsiDraft(e.target.value)}
+              placeholder="PAGESPEED_API_KEY..."
+              className="px-3 py-2 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-body-sm"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-3">
@@ -1118,19 +1241,30 @@ export function WorkspaceViews({
             type="submit"
             className="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer"
           >
-            Save &amp; Test Keys
+            Save &amp; Verify Connectors
           </button>
-          {geminiDraft || psiDraft ? (
+          {geminiDraft || psiDraft || serperDraft || dfsLoginDraft || oprDraft ? (
             <button
               type="button"
               onClick={() => {
                 setGeminiDraft("");
                 setPsiDraft("");
-                onSaveCustomKeys("", "");
+                setSerperDraft("");
+                setDfsLoginDraft("");
+                setDfsPassDraft("");
+                setOprDraft("");
+                onSaveCustomKeys({
+                  geminiKey: "",
+                  psiKey: "",
+                  serperKey: "",
+                  dataForSeoLogin: "",
+                  dataForSeoPassword: "",
+                  oprKey: "",
+                });
               }}
               className="px-3 py-2 rounded text-light-on-surface-variant hover:text-light-error font-label text-label-sm cursor-pointer"
             >
-              Clear Overrides (Use Server Key)
+              Clear All Browser Keys
             </button>
           ) : null}
         </div>

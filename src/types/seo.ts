@@ -74,6 +74,7 @@ export interface SerpOverviewData {
   countryBreakdown: Array<{ country: string; volume: number; share: number }>;
   topPages: SerpCompetitorRow[];
   aiSummary?: string;
+  dataAccuracyTier?: string;
   source: "live" | "demo";
 }
 
@@ -123,6 +124,20 @@ export interface PageCrawlSnapshot {
   brokenLinks: Array<{ url: string; status: number }>;
 }
 
+export interface CrawledPageRow {
+  url: string;
+  statusCode: number;
+  responseTimeMs: number;
+  title: string;
+  titleLength: number;
+  metaDescriptionLength: number;
+  h1Count: number;
+  wordCount: number;
+  imagesMissingAlt: number;
+  hasCanonical: boolean;
+  schemaTypes: string[];
+}
+
 export interface SiteAuditResult {
   targetUrl: string;
   domain: string;
@@ -136,6 +151,18 @@ export interface SiteAuditResult {
   passedChecks: number;
   issues: AuditIssue[];
   snapshot?: PageCrawlSnapshot;
+  crawledPages?: CrawledPageRow[];
+  telemetry?: {
+    domainCreatedAt: string | null;
+    domainAgeYears: number | null;
+    registrar: string | null;
+    ipAddresses: string[];
+    hasIpv6: boolean;
+    hasSpf: boolean;
+    hasDmarc: boolean;
+    openPageRank: number | null;
+    openPageRankGlobalRank: string | null;
+  };
   aiExecutiveSummary?: string;
   source: "live" | "demo";
 }
